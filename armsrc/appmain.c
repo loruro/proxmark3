@@ -69,6 +69,8 @@
 #include "sam_picopass.h"
 #include "sam_seos.h"
 #include "sam_mfc.h"
+#include "fudanutil.h"
+#include "fudansim.h"
 #include "cmac_calc.h"
 
 #ifdef WITH_LCD
@@ -2531,6 +2533,36 @@ static void PacketReceived(PacketCommandNG *packet) {
         }
 
 #endif
+
+        case CMD_HF_FUDAN_SIMULATE: {
+            struct p {
+                uint16_t flags;
+                uint8_t exitAfter;
+                uint8_t uid[4];
+                uint16_t atqa;
+                uint8_t sak;
+            } PACKED;
+            struct p *payload = (struct p *) packet->data.asBytes;
+            Fudansim(payload->flags, payload->exitAfter, payload->uid, payload->atqa, payload->sak);
+            break;
+        }
+        case CMD_HF_FUDAN_EML_MEMCLR: {
+
+            //-----------------------------------------------------------------------------
+            // Work with emulator memory
+            //
+            // Note: we call FpgaDownloadAndGo(FPGA_BITSTREAM_HF) here although FPGA is not
+            // involved in dealing with emulator memory. But if it is called later, it might
+            // destroy the Emulator Memory.
+            //-----------------------------------------------------------------------------
+            FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+
+            // Not only clears the emulator memory,
+            // also sets default MIFARE values for sector trailers.
+            emlClearMemFudan();
+            reply_ng(CMD_HF_FUDAN_EML_MEMCLR, PM3_SUCCESS, NULL, 0);
+            break;
+        }
 
 #ifdef WITH_FPC_USART
         case CMD_USART_TX: {

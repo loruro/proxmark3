@@ -35,10 +35,11 @@
 #include "crc16.h"      // compute_crc
 #include "util_posix.h" // msclock
 
-#define FUDAN_BLOCK_READ_RETRY 3
-#define MAX_FUDAN_BLOCK_SIZE   4
-#define MAX_FUDAN_05_BLOCKS    8 // 16
-#define MAX_FUDAN_08_BLOCKS    64
+#define FUDAN_BLOCK_READ_RETRY        3
+#define FUDAN_BLOCK_SIZE              4
+#define FUDAN_05_MAXBLOCK_UNPROTECTED 8
+#define FUDAN_05_MAXBLOCK             16
+#define FUDAN_08_MAXBLOCK             64
 
 #ifndef AddCrc14A
 # define AddCrc14A(data, len) compute_crc(CRC_14443_A, (data), (len), (data)+(len), (data)+(len)+1)
@@ -56,13 +57,13 @@ typedef enum {
 
 static void fudan_print_blocks(uint16_t n, uint8_t *d) {
     PrintAndLogEx(NORMAL, "");
-    PrintAndLogEx(INFO, "----+-------------+-----------------");
-    PrintAndLogEx(INFO, "blk | data        | ascii");
-    PrintAndLogEx(INFO, "----+-------------+-----------------");
+    PrintAndLogEx(INFO, "-----+-------------+-------");
+    PrintAndLogEx(INFO, " blk | data        | ascii");
+    PrintAndLogEx(INFO, "-----+-------------+-------");
     for (uint16_t b = 0; b < n; b++) {
-        PrintAndLogEx(INFO, "%3d | %s ", b, sprint_hex_ascii(d + (b * MAX_FUDAN_BLOCK_SIZE), MAX_FUDAN_BLOCK_SIZE));
+        PrintAndLogEx(INFO, "  %2d | %s ", b, sprint_hex_ascii(d + (b * FUDAN_BLOCK_SIZE), FUDAN_BLOCK_SIZE));
     }
-    PrintAndLogEx(INFO, "----+-------------+-----------------");
+    PrintAndLogEx(INFO, "-----+-------------+-------");
     PrintAndLogEx(NORMAL, "");
 }
 
@@ -278,10 +279,10 @@ static int CmdHFFudanDump(const char *Cmd) {
 
     // detect card size
     // 512b, 8kbits
-    uint8_t num_blocks = MAX_FUDAN_05_BLOCKS;
+    uint8_t num_blocks = FUDAN_05_MAXBLOCK_UNPROTECTED;
     switch (t) {
         case FM11RF008M:
-            num_blocks = MAX_FUDAN_08_BLOCKS;
+            num_blocks = FUDAN_08_MAXBLOCK;
             break;
         case FM11RF005SH:
         case FM11RF005M:
@@ -291,7 +292,7 @@ static int CmdHFFudanDump(const char *Cmd) {
             break;
     }
 
-    uint8_t carddata[num_blocks * MAX_FUDAN_BLOCK_SIZE];
+    uint8_t carddata[num_blocks * FUDAN_BLOCK_SIZE];
 
     //
     uint16_t flags = (ISO14A_NO_SELECT | ISO14A_NO_DISCONNECT | ISO14A_NO_RATS | ISO14A_RAW);
@@ -315,7 +316,7 @@ static int CmdHFFudanDump(const char *Cmd) {
             if (WaitForResponseTimeout(CMD_ACK, &resp, 1500)) {
                 if (resp.status == PM3_SUCCESS) {
                     uint8_t *data  = resp.data.asBytes;
-                    memcpy(carddata + (b * MAX_FUDAN_BLOCK_SIZE), data, MAX_FUDAN_BLOCK_SIZE);
+                    memcpy(carddata + (b * FUDAN_BLOCK_SIZE), data, FUDAN_BLOCK_SIZE);
                     PrintAndLogEx(NORMAL, "." NOLF);
                     break;
                 } else {
@@ -378,12 +379,12 @@ static int CmdHFFudanWrBl(const char *Cmd) {
     uint8_t key[6] = {0};
     CLIGetHexWithReturn(ctx, 2, key, &keylen);
 
-    uint8_t block[MAX_FUDAN_BLOCK_SIZE] = {0x00};
+    uint8_t block[FUDAN_BLOCK_SIZE] = {0x00};
     int blen = 0;
     CLIGetHexWithReturn(ctx, 3, block, &blen);
     CLIParserFree(ctx);
 
-    if (blen != MAX_FUDAN_BLOCK_SIZE) {
+    if (blen != FUDAN_BLOCK_SIZE) {
         PrintAndLogEx(WARNING, "block data must include 4 HEX bytes. Got %i", blen);
         return PM3_EINVARG;
     }
@@ -478,12 +479,258 @@ static int CmdHFFudanView(const char *Cmd) {
     // read dump file
     uint8_t *dump = NULL;
     size_t bytes_read = 0;
-    int res = pm3_load_dump(filename, (void **)&dump, &bytes_read, (MAX_FUDAN_BLOCK_SIZE * MAX_FUDAN_08_BLOCKS));
+    int res = pm3_load_dump(filename, (void **)&dump, &bytes_read, (FUDAN_BLOCK_SIZE * FUDAN_08_MAXBLOCK));
     if (res != PM3_SUCCESS) {
         return res;
     }
 
-    uint16_t block_cnt = MIN(MAX_FUDAN_05_BLOCKS, (bytes_read / MAX_FUDAN_BLOCK_SIZE));
+    uint16_t block_cnt = MIN(FUDAN_05_MAXBLOCK_UNPROTECTED, (bytes_read / FUDAN_BLOCK_SIZE));
+
+    fudan_print_blocks(block_cnt, dump);
+
+    free(dump);
+    return PM3_SUCCESS;
+}
+
+static int CmdHFFudanSim(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf fudan sim",
+                  "Simulate Fudan family type based upon\n"
+                  "ISO/IEC 14443 type A tag with 4 byte UID\n"
+                  "from emulator memory.  See `hf fudan eload` first.\n"
+                  "The UID from emulator memory will be used if not specified.\n"
+                  "Currently only FM11RF005M is supported.",
+                  "hf fudan sim --5m                --> Fudan FM11RF005M\n"
+                  "hf fudan sim --5m -u 8badf00d    --> Fudan FM11RF005M with specified 4b UID"
+                 );
+
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str0("u", "uid", "<hex>", "<4> hex bytes UID"),
+        arg_lit0(NULL, "5m", "Fudan FM11RF005M"),
+        arg_str0(NULL, "atqa", "<hex>", "Provide explicit ATQA (2 bytes)"),
+        arg_str0(NULL, "sak", "<hex>", "Provide explicit SAK (1 bytes)"),
+        arg_int0("n", "num", "<dec> ", "Automatically exit simulation after <numreads> blocks have been read by reader. 0 = infinite"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
+
+    uint16_t flags = 0;
+
+    int uidlen = 0;
+    uint8_t uid[4] = {0};
+    CLIGetHexWithReturn(ctx, 1, uid, &uidlen);
+
+    if (uidlen > 0) {
+        FLAG_SET_UID_IN_DATA(flags, uidlen);
+        if (!IS_FLAG_UID_IN_DATA(flags, 4)) {
+            PrintAndLogEx(WARNING, "Invalid parameter for UID");
+            CLIParserFree(ctx);
+            return PM3_EINVARG;
+        }
+    }
+
+    int atqalen = 0;
+    uint8_t atqa[2] = {0};
+    CLIGetHexWithReturn(ctx, 3, atqa, &atqalen);
+
+    int saklen = 0;
+    uint8_t sak[1] = {0};
+    CLIGetHexWithReturn(ctx, 4, sak, &saklen);
+
+    uint8_t exitAfterNReads = arg_get_u32_def(ctx, 5, 0);
+
+    CLIParserFree(ctx);
+
+    //Validations
+    if (atqalen > 0) {
+        if (atqalen != 2) {
+            PrintAndLogEx(WARNING, "Wrong ATQA length");
+            return PM3_EINVARG;
+        }
+        flags |= FLAG_ATQA_IN_DATA;
+    }
+
+    if (saklen > 0) {
+        if (saklen != 1) {
+            PrintAndLogEx(WARNING, "Wrong SAK length");
+            return PM3_EINVARG;
+        }
+        flags |= FLAG_SAK_IN_DATA;
+    }
+
+    // if ((m0 + m1 + m2 + m4) > 1) {
+    //     PrintAndLogEx(WARNING, "Only specify one Fudan Type");
+    //     return PM3_EINVARG;
+    // }
+
+    // if (m0) {
+    //     FLAG_SET_MF_SIZE(flags, MIFARE_MINI_MAX_BYTES);
+    //     snprintf(csize, sizeof(csize), "MINI");
+    //     k_sectors_cnt = MIFARE_MINI_MAXSECTOR;
+    // } else {
+    //     PrintAndLogEx(WARNING, "Please specify a Fudan Type");
+    //     return PM3_EINVARG;
+    // }
+
+    // PrintAndLogEx(INFO, _YELLOW_("MIFARE %s") " | %i bytes UID  " _YELLOW_("%s") ""
+    //               , csize
+    //               , uidlen
+    //               , (uidlen == 0) ? "n/a" : sprint_hex(uid, uidlen)
+    //              );
+
+    // PrintAndLogEx(INFO, "Options [ numreads: %d, flags: %d (0x%04x) ]"
+    //               , exitAfterNReads
+    //               , flags
+    //               , flags);
+
+    struct {
+        uint16_t flags;
+        uint8_t exitAfter;
+        uint8_t uid[4];
+        uint16_t atqa;
+        uint8_t sak;
+    } PACKED payload;
+
+    payload.flags = flags;
+    payload.exitAfter = exitAfterNReads;
+
+    memcpy(payload.uid, uid, uidlen);
+
+    payload.atqa = (atqa[1] << 8) | atqa[0];
+    payload.sak = sak[0];
+
+    clearCommandBuffer();
+
+    PrintAndLogEx(INFO, "Press " _GREEN_("pm3 button") " or send another cmd to abort simulation");
+
+    SendCommandNG(CMD_HF_FUDAN_SIMULATE, (uint8_t *)&payload, sizeof(payload));
+
+    return PM3_SUCCESS;
+}
+
+static int CmdHFFudanEClear(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf fudan eclr",
+                  "It set card emulator memory to empty data blocks and key FFFFFFFF\n"
+                  "Currently only FM11RF005M is supported.",
+                  "hf fudan eclr"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
+    CLIParserFree(ctx);
+    clearCommandBuffer();
+    SendCommandNG(CMD_HF_FUDAN_EML_MEMCLR, NULL, 0);
+    return PM3_SUCCESS;
+}
+
+static int CmdHFFudanEGetBlk(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf mf egetblk",
+                  "Get emulator memory block\n"
+                  "Currently only FM11RF005M is supported.",
+                  "hf mf egetblk --blk 0      -> get block 0"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_int1("b",  "blk", "<dec>", "block number"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, false);
+    int b = arg_get_int_def(ctx, 1, 0);
+    CLIParserFree(ctx);
+
+    if (b >= FUDAN_05_MAXBLOCK) {
+        return PM3_EINVARG;
+    }
+    uint8_t blockno = (uint8_t)b;
+
+    uint8_t data[FUDAN_BLOCK_SIZE] = {0x00};
+    if (mf_eml_get_mem_xt(data, blockno, 1, FUDAN_BLOCK_SIZE) == PM3_SUCCESS) {
+        PrintAndLogEx(NORMAL, "");
+        PrintAndLogEx(INFO, "-----+-------------+-------");
+        PrintAndLogEx(INFO, " blk | data        | ascii");
+        PrintAndLogEx(INFO, "-----+-------------+-------");
+        PrintAndLogEx(INFO, "  %2d | %s ", blockno, sprint_hex_ascii(data, FUDAN_BLOCK_SIZE));
+        PrintAndLogEx(NORMAL, "");
+    }
+
+    return PM3_SUCCESS;
+}
+
+static int CmdHFFudanESet(const char *Cmd) {
+
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf fudan esetblk",
+                  "Set emulator memory block\n"
+                  "Currently only FM11RF005M is supported.",
+                  "hf fudan esetblk --blk 1 -d 8badf00d"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_int1("b", "blk", "<dec>", "block number"),
+        arg_str0("d", "data", "<hex>", "bytes to write, 4 hex bytes"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, false);
+
+    int b = arg_get_int_def(ctx, 1, 0);
+
+    uint8_t data[FUDAN_BLOCK_SIZE] = {0x00};
+    int datalen = 0;
+    int res = CLIParamHexToBuf(arg_get_str(ctx, 2), data, sizeof(data), &datalen);
+    CLIParserFree(ctx);
+    if (res) {
+        PrintAndLogEx(FAILED, "Error parsing bytes");
+        return PM3_EINVARG;
+    }
+
+    if (b >= FUDAN_05_MAXBLOCK) {
+        return PM3_EINVARG;
+    }
+
+    if (datalen != sizeof(data)) {
+        PrintAndLogEx(WARNING, "block data must include 4 HEX bytes. Got %i", datalen);
+        return PM3_EINVARG;
+    }
+
+    //  1 - blocks count
+    return mf_eml_set_mem_xt(data, b, 1, FUDAN_BLOCK_SIZE);
+}
+
+static int CmdHFFudanEView(const char *Cmd) {
+
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf fudan eview",
+                  "It displays emulator memory\n"
+                  "Currently only FM11RF005M is supported.",
+                  "hf fudan eview"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
+    CLIParserFree(ctx);
+
+    uint16_t block_cnt = FUDAN_05_MAXBLOCK;
+    int bytes = block_cnt * FUDAN_BLOCK_SIZE;
+
+    uint8_t *dump = calloc(bytes, sizeof(uint8_t));
+    if (dump == NULL) {
+        PrintAndLogEx(WARNING, "Failed to allocate memory");
+        return PM3_EMALLOC;
+    }
+
+    PrintAndLogEx(INFO, "downloading emulator memory");
+    if (GetFromDevice(BIG_BUF_EML, dump, bytes, 0, NULL, 0, NULL, 2500, false) == false) {
+        PrintAndLogEx(WARNING, "Fail, transfer from device time-out");
+        free(dump);
+        return PM3_ETIMEOUT;
+    }
 
     fudan_print_blocks(block_cnt, dump);
 
@@ -494,14 +741,19 @@ static int CmdHFFudanView(const char *Cmd) {
 static int CmdHelp(const char *Cmd);
 
 static command_t CommandTable[] = {
-    {"help",    CmdHelp,            AlwaysAvailable,  "This help"},
-    {"reader",  CmdHFFudanReader,   IfPm3Iso14443a,   "Act like a fudan reader"},
-    {"dump",    CmdHFFudanDump,     IfPm3Iso14443a,   "Dump FUDAN tag to binary file"},
-    //{"sim",    CmdHFFudanSim,     IfPm3Iso14443a,   "Simulate a fudan tag"},
-    {"rdbl",    CmdHFFudanRdBl,     IfPm3Iso14443a,   "Read a fudan tag"},
-    {"view",    CmdHFFudanView,     AlwaysAvailable,  "Display content from tag dump file"},
-    {"wrbl",    CmdHFFudanWrBl,     IfPm3Iso14443a,   "Write a fudan tag"},
-    {NULL,      NULL,               0, NULL}
+    {"help",        CmdHelp,           AlwaysAvailable, "This help"},
+    {"reader",      CmdHFFudanReader,  IfPm3Iso14443a,  "Act like a fudan reader"},
+    {"dump",        CmdHFFudanDump,    IfPm3Iso14443a,  "Dump FUDAN tag to binary file"},
+    {"rdbl",        CmdHFFudanRdBl,    IfPm3Iso14443a,  "Read a fudan tag"},
+    {"view",        CmdHFFudanView,    AlwaysAvailable, "Display content from tag dump file"},
+    {"wrbl",        CmdHFFudanWrBl,    IfPm3Iso14443a,  "Write a fudan tag"},
+    {"-----------", CmdHelp,           IfPm3Iso14443a,  "----------------------- " _CYAN_("simulation") " -----------------------"},
+    {"sim",         CmdHFFudanSim,     IfPm3Iso14443a,  "Simulate Fudan card"},
+    {"eclr",        CmdHFFudanEClear,  IfPm3Iso14443a,  "Clear emulator memory"},
+    {"egetblk",     CmdHFFudanEGetBlk, IfPm3Iso14443a,  "Get emulator memory block"},
+    {"esetblk",     CmdHFFudanESet,    IfPm3Iso14443a,  "Set emulator memory block"},
+    {"eview",       CmdHFFudanEView,   IfPm3Iso14443a,  "View emulator memory"},
+    {NULL, NULL, NULL, NULL}
 };
 
 static int CmdHelp(const char *Cmd) {

@@ -892,6 +892,10 @@ typedef struct {
 
 #define CMD_HF_SEOS_SIMULATE 0x0903
 
+// Fudan
+#define CMD_HF_FUDAN_SIMULATE 0x0A00
+#define CMD_HF_FUDAN_EML_MEMCLR 0x0A01
+
 #define CMD_UNKNOWN 0xFFFF
 
 // Mifare simulation flags
@@ -955,6 +959,11 @@ typedef struct {
 // support nested authentication attack
 #define FLAG_NESTED_AUTH_ATTACK 0x0800
 #define FLAG_MF_ALLOW_OOB_AUTH 0x1000
+
+#define FLAG_MASK_FUDAN_TYPE 0x00C0
+#define FLAG_FUDAN_FM11RF005M 0x0000
+
+#define IS_FLAG_FUDAN_TYPE(flags, type) ((flags & FLAG_MASK_FUDAN_TYPE) == type)
 
 #define MODE_SIM_CSN 0
 #define MODE_EXIT_AFTER_MAC 1
